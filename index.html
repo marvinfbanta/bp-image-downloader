@@ -107,7 +107,10 @@
         <textarea class="form-control" id="imageUrls" rows="5" placeholder="Image URLs here..."></textarea>
       </div>
 
-      <button class="btn download-all-btn" onclick="downloadAndUploadZip()">Upload ZIP to Google Drive</button>
+      <div class="d-flex flex-wrap justify-content-center gap-2">
+        <button class="btn download-all-btn" onclick="downloadZipLocally()">Download ZIP</button>
+        <button class="btn download-all-btn" onclick="downloadAndUploadZip()">Upload ZIP to Google Drive</button>
+      </div>
 
       <div id="loadingContainer" class="mt-4 d-none">
         <div class="spinner-border" role="status" style="max-height: 16px; max-width: 16px">
@@ -181,7 +184,8 @@
         });
       }
 
-      async function downloadAndUploadZip() {
+      // Downloads the images, builds the ZIP, and returns it (or null if nothing worked)
+      async function buildZip() {
         const urls = $("#imageUrls")
           .val()
           .split("\n")
@@ -198,11 +202,11 @@
 
         if (!baseName) {
           alert("Please enter a file name.");
-          return;
+          return null;
         }
         if (!urls.length) {
           alert("Please enter at least one image URL.");
-          return;
+          return null;
         }
 
         setBusy(true, "Downloading images...");
@@ -241,22 +245,63 @@
         if (!added) {
           setBusy(false);
           alert("None of the images could be downloaded. The sites may block downloads from other pages (CORS).");
-          return;
+          return null;
         }
 
+        $("#loadingText").text("Creating ZIP...");
+        const zipBlob = await zip.generateAsync({ type: "blob" });
+
+        return {
+          zipBlob,
+          zipFileName: `${baseName} (${added}).zip`,
+          failed,
+        };
+      }
+
+      function failedMessage(failed) {
+        return failed.length ? `\n\n${failed.length} image(s) failed to download:\n${failed.join("\n")}` : "";
+      }
+
+      // Save the ZIP to this computer
+      async function downloadZipLocally() {
         try {
-          $("#loadingText").text("Creating ZIP...");
-          const zipBlob = await zip.generateAsync({ type: "blob" });
+          const result = await buildZip();
+          if (!result) return;
+
+          const url = URL.createObjectURL(result.zipBlob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = result.zipFileName;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 10000);
+
+          if (result.failed.length) {
+            alert(`Downloaded ${result.zipFileName}` + failedMessage(result.failed));
+          }
+        } catch (err) {
+          console.error(err);
+          alert("Download failed: " + err.message);
+        } finally {
+          setBusy(false);
+        }
+      }
+
+      // Upload the ZIP to Google Drive
+      async function downloadAndUploadZip() {
+        try {
+          const result = await buildZip();
+          if (!result) return;
+          const { zipBlob, zipFileName, failed } = result;
 
           if (zipBlob.size > MAX_ZIP_BYTES) {
             throw new Error(
-              `The ZIP is ${(zipBlob.size / 1024 / 1024).toFixed(1)} MB, which is too large for Apps Script (max about 35 MB). Split the images into smaller batches.`
+              `The ZIP is ${(zipBlob.size / 1024 / 1024).toFixed(1)} MB, which is too large for Apps Script (max about 35 MB). Use "Download ZIP" instead, or split the images into smaller batches.`
             );
           }
 
-          const zipFileName = `${baseName} (${added}).zip`;
           const base64Data = await blobToBase64(zipBlob);
-
           $("#loadingText").text("Uploading to Google Drive...");
 
           const body = new URLSearchParams({
@@ -272,19 +317,18 @@
             body: body.toString(),
           });
 
-          const result = await response.json();
-          console.log(result);
+          const upload = await response.json();
+          console.log(upload);
 
-          if (result.status !== "success") {
-            throw new Error(result.message || "Unknown error");
+          if (upload.status !== "success") {
+            throw new Error(upload.message || "Unknown error");
           }
 
-          let message = `Uploaded to Google Drive: ${result.name}`;
-          if (result.replaced) message += `\nReplaced ${result.replacedCount} older file(s) with the same name.`;
-          if (failed.length) message += `\n\n${failed.length} image(s) failed to download:\n${failed.join("\n")}`;
-          alert(message);
+          let message = `Uploaded to Google Drive: ${upload.name}`;
+          if (upload.replaced) message += `\nReplaced ${upload.replacedCount} older file(s) with the same name.`;
+          alert(message + failedMessage(failed));
 
-          // Only clear the page after a successful upload
+          // Only clear the page after a fully successful upload
           if (!failed.length) window.location.reload();
         } catch (err) {
           console.error(err);
